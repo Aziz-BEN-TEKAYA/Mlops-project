@@ -1,4 +1,9 @@
+import tempfile
+from pathlib import Path
+
 import joblib
+import mlflow
+import mlflow.sklearn
 import pandas as pd
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import RandomForestClassifier
@@ -43,6 +48,22 @@ CATEGORICAL_FEATURES = [
     "income",
 ]
 TARGET = "education_level"
+
+# ----- Configuration MLflow (atelier 5) -----
+PROJECT_DIR = Path(__file__).resolve().parent
+# Même base SQLite que l'interface : mlflow ui --backend-store-uri sqlite:///mlflow.db
+MLFLOW_TRACKING_URI = f"sqlite:///{(PROJECT_DIR / 'mlflow.db').as_posix()}"
+MLFLOW_EXPERIMENT = "adult-education-level"
+# Nom du modèle dans le Model Registry : chaque entraînement = une nouvelle version
+REGISTERED_MODEL_NAME = "education-level-classifier"
+
+# Hyperparamètres du modèle (enregistrés dans MLflow à chaque entraînement)
+MODEL_PARAMS = {
+    "n_estimators": 300,
+    "max_depth": 18,
+    "min_samples_leaf": 3,
+    "class_weight": "balanced",
+}
 
 REGION_MAP = {
     # Amérique du Nord
@@ -126,7 +147,7 @@ def prepare_data(file_path="adult.data", test_size=0.2, random_state=42):
     )
 
 
-def train_model(X_train, y_train, random_state=42):
+def train_model(X_train, y_train, params=None, random_state=42):
 
     preprocessor = ColumnTransformer(
         [
@@ -139,12 +160,7 @@ def train_model(X_train, y_train, random_state=42):
         ]
     )
     classifier = RandomForestClassifier(
-        n_estimators=300,
-        max_depth=18,
-        min_samples_leaf=3,
-        class_weight="balanced",
-        n_jobs=-1,
-        random_state=random_state,
+        **(params or MODEL_PARAMS), n_jobs=-1, random_state=random_state
     )
     model = Pipeline([("preprocess", preprocessor), ("model", classifier)])
     model.fit(X_train, y_train)
@@ -179,3 +195,60 @@ def load_model(file_path="model.joblib"):
 def predict(model, X):
     """Prédit le niveau d'études (1 à 4) pour chaque ligne de X."""
     return model.predict(X)
+
+
+def setup_mlflow(experiment_name=MLFLOW_EXPERIMENT):
+    """Configure MLflow : base SQLite du projet et nom de l'expérience."""
+    mlflow.set_tracking_uri(MLFLOW_TRACKING_URI)
+    mlflow.set_experiment(experiment_name)
+
+
+def log_to_mlflow(model, params, metrics, X_test, y_test):
+    """Enregistre dans le run MLflow actif : paramètres, métriques, artefacts, modèle."""
+    # Hyperparamètres
+    for name, value in params.items():
+        mlflow.log_param(name, value)
+    # Métriques
+    for name, value in metrics.items():
+        mlflow.log_metric(name, value)
+    # Artefacts : rapport de classification et matrice de confusion
+    y_pred = model.predict(X_test)
+    with tempfile.TemporaryDirectory() as tmp:
+        report_path = Path(tmp) / "classification_report.txt"
+        report_path.write_text(
+            classification_report(y_test, y_pred, digits=3), encoding="utf-8"
+        )
+        mlflow.log_artifact(str(report_path))
+        cm_path = Path(tmp) / "confusion_matrix.csv"
+        labels = sorted(y_test.unique())
+        pd.DataFrame(
+            confusion_matrix(y_test, y_pred, labels=labels),
+            index=[f"vrai_{n}" for n in labels],
+            columns=[f"predit_{n}" for n in labels],
+        ).to_csv(cm_path)
+        mlflow.log_artifact(str(cm_path))
+    # Modèle (avec un exemple d'entrée pour la signature)
+    # cloudpickle : format compatible avec toutes les versions de MLflow
+    # (le format par défaut "skops" refuse les arbres de décision sans
+    # configuration supplémentaire)
+    # registered_model_name : inscrit le modèle dans le Model Registry,
+    # ce qui crée automatiquement une nouvelle version (v1, v2, v3...)
+    model_info = mlflow.sklearn.log_model(
+        model,
+        name="model",
+        input_example=X_test.head(3),
+        serialization_format="cloudpickle",
+        registered_model_name=REGISTERED_MODEL_NAME,
+    )
+    # Description de la version : hyperparamètres et score, visibles dans l'onglet Models
+    version = model_info.registered_model_version
+    mlflow.MlflowClient().update_model_version(
+        name=REGISTERED_MODEL_NAME,
+        version=version,
+        description=(
+            f"Random Forest - n_estimators={params['n_estimators']}, "
+            f"max_depth={params['max_depth']} | "
+            f"f1_macro={metrics['f1_macro']}, accuracy={metrics['accuracy']}"
+        ),
+    )
+    return version

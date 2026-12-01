@@ -5,6 +5,8 @@ Usage :
     python pipeline_prefect.py --flow train
     python pipeline_prefect.py --flow evaluate
     python pipeline_prefect.py --flow code
+    python pipeline_prefect.py --flow api      (API FastAPI, port 8000)
+    python pipeline_prefect.py --flow mlflow   (interface MLflow, port 5000)
 """
 
 import argparse
@@ -22,7 +24,7 @@ PROJECT_DIR = Path(__file__).resolve().parent
 MAIN_PY = "main.py"
 MODEL_PATH = PROJECT_DIR / "model.joblib"
 # Les outils de qualité ne scannent QUE ces fichiers (pas le venv)
-CODE_FILES = ["model_pipeline.py", "main.py", "pipeline_prefect.py","app.py"]
+CODE_FILES = ["model_pipeline.py", "main.py", "pipeline_prefect.py", "app.py"]
 
 
 def run_command(command):
@@ -126,6 +128,7 @@ def predict():
     """Prédit le niveau d'études sur quelques exemples (main.py --predict)."""
     run_command([PYTHON, MAIN_PY, "--predict"])
 
+
 @task(name="run-api")
 def run_api():
     """Lance l'API FastAPI avec uvicorn (reste active jusqu'à Ctrl+C)."""
@@ -133,10 +136,44 @@ def run_api():
     logger.info("API sur http://127.0.0.1:8000/docs (Ctrl+C pour arrêter)")
     # Sortie non capturée : les logs d'uvicorn s'affichent en direct
     subprocess.run(  # nosec B603
-        [PYTHON, "-m", "uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"],  # nosec B104
+        [
+            PYTHON,
+            "-m",
+            "uvicorn",
+            "app:app",
+            "--host",
+            "0.0.0.0",
+            "--port",
+            "8000",
+        ],  # nosec B104
         cwd=PROJECT_DIR,
         check=True,
     )
+
+
+@task(name="run-mlflow-ui")
+def run_mlflow_ui():
+    """Lance l'interface MLflow (reste active jusqu'à Ctrl+C)."""
+    logger = get_run_logger()
+    logger.info("Interface MLflow sur http://127.0.0.1:5000 (Ctrl+C pour arrêter)")
+    subprocess.run(  # nosec B603
+        [
+            PYTHON,
+            "-m",
+            "mlflow",
+            "ui",
+            "--backend-store-uri",
+            "sqlite:///mlflow.db",
+            "--host",
+            "0.0.0.0",  # nosec B104
+            "--port",
+            "5000",
+        ],
+        cwd=PROJECT_DIR,
+        check=True,
+    )
+
+
 # ---------------------------------------------------------------- flows ----
 
 
@@ -169,9 +206,17 @@ def flow_evaluate():
 def flow_predict():
     load_model()
     predict()
+
+
 @flow(name="api", log_prints=True)
 def flow_api():
     run_api()
+
+
+@flow(name="mlflow", log_prints=True)
+def flow_mlflow():
+    run_mlflow_ui()
+
 
 @flow(name="all", log_prints=True)
 def flow_all():
@@ -194,7 +239,8 @@ FLOWS = {
     "evaluate": flow_evaluate,
     "predict": flow_predict,
     "all": flow_all,
-    "api": flow_api
+    "api": flow_api,
+    "mlflow": flow_mlflow,
 }
 
 

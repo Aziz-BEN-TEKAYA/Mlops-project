@@ -1,11 +1,16 @@
 import argparse
 
+import mlflow
+
 from model_pipeline import (
+    MODEL_PARAMS,
     evaluate_model,
     load_model,
+    log_to_mlflow,
     predict,
     prepare_data,
     save_model,
+    setup_mlflow,
     train_model,
 )
 
@@ -32,6 +37,10 @@ def main():
         "--data", default="adult.data", help="chemin du fichier de données"
     )
     parser.add_argument("--model", default="model.joblib", help="chemin du modèle")
+    parser.add_argument(
+        "--n-estimators", type=int, help="nombre d'arbres (sinon MODEL_PARAMS)"
+    )
+    parser.add_argument("--max-depth", type=int, help="profondeur max des arbres")
     args = parser.parse_args()
 
     if not (
@@ -63,9 +72,20 @@ def main():
         print(y_train.value_counts().sort_index().to_string())
 
     if args.train or args.all:
-        model = train_model(X_train, y_train)
-        save_model(model, args.model)
+        params = dict(MODEL_PARAMS)
+        if args.n_estimators:
+            params["n_estimators"] = args.n_estimators
+        if args.max_depth:
+            params["max_depth"] = args.max_depth
+        setup_mlflow()
+        with mlflow.start_run(run_name="random-forest") as run:
+            model = train_model(X_train, y_train, params=params)
+            metrics = evaluate_model(model, X_test, y_test)
+            version = log_to_mlflow(model, params, metrics, X_test, y_test)
+            save_model(model, args.model)
         print(f"Modèle entraîné et sauvegardé -> {args.model}")
+        print(f"Run MLflow : {run.info.run_id}  |  f1_macro = {metrics['f1_macro']}")
+        print(f"Model Registry : education-level-classifier version {version}")
 
     if args.evaluate or args.all:
         model = load_model(args.model)
