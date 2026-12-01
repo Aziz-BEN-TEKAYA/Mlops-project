@@ -22,7 +22,7 @@ PROJECT_DIR = Path(__file__).resolve().parent
 MAIN_PY = "main.py"
 MODEL_PATH = PROJECT_DIR / "model.joblib"
 # Les outils de qualité ne scannent QUE ces fichiers (pas le venv)
-CODE_FILES = ["model_pipeline.py", "main.py", "pipeline_prefect.py"]
+CODE_FILES = ["model_pipeline.py", "main.py", "pipeline_prefect.py","app.py"]
 
 
 def run_command(command):
@@ -126,7 +126,17 @@ def predict():
     """Prédit le niveau d'études sur quelques exemples (main.py --predict)."""
     run_command([PYTHON, MAIN_PY, "--predict"])
 
-
+@task(name="run-api")
+def run_api():
+    """Lance l'API FastAPI avec uvicorn (reste active jusqu'à Ctrl+C)."""
+    logger = get_run_logger()
+    logger.info("API sur http://127.0.0.1:8000/docs (Ctrl+C pour arrêter)")
+    # Sortie non capturée : les logs d'uvicorn s'affichent en direct
+    subprocess.run(  # nosec B603
+        [PYTHON, "-m", "uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"],  # nosec B104
+        cwd=PROJECT_DIR,
+        check=True,
+    )
 # ---------------------------------------------------------------- flows ----
 
 
@@ -159,7 +169,9 @@ def flow_evaluate():
 def flow_predict():
     load_model()
     predict()
-
+@flow(name="api", log_prints=True)
+def flow_api():
+    run_api()
 
 @flow(name="all", log_prints=True)
 def flow_all():
@@ -182,6 +194,7 @@ FLOWS = {
     "evaluate": flow_evaluate,
     "predict": flow_predict,
     "all": flow_all,
+    "api": flow_api
 }
 
 
